@@ -262,18 +262,30 @@ class AppTheme {
   static Color solvedColor(Brightness brightness) =>
       brightness == Brightness.dark ? AppColors.emerald : AppColors.forestGreen;
 
-  static String formatPercent(double prob) {
-    if (prob <= 0.00001) return '0%';
-    if (prob >= 0.99999) return '100%';
+  static String formatPercent(
+    double prob, {
+    bool isProvenZero = true,
+    bool isProvenOne = true,
+  }) {
+    if (prob <= 1e-9) return isProvenZero ? '0%' : '<1%';
+    if (prob >= 1.0 - 1e-9) return isProvenOne ? '100%' : '>99%';
     final pct = prob * 100.0;
+    if (pct >= 99.5 && !isProvenOne) return '>99%';
     if (pct >= 10) return '${pct.toStringAsFixed(0)}%';
     if (pct >= 1) return '${pct.toStringAsFixed(1)}%';
     return '<1%';
   }
 
-  static String formatPercentPrecise(double prob) {
-    if (prob <= 0.00001) return '0%';
-    if (prob >= 0.99999) return '100%';
-    return '${(prob * 100.0).toStringAsFixed(1)}%';
+  static String formatPercentPrecise(
+    double prob, {
+    bool isProvenZero = true,
+    bool isProvenOne = true,
+  }) {
+    if (prob <= 1e-9) return isProvenZero ? '0%' : '<0.1%';
+    if (prob >= 1.0 - 1e-9) return isProvenOne ? '100%' : '>99.9%';
+    final pct = prob * 100.0;
+    if (pct >= 99.95 && !isProvenOne) return '>99.9%';
+    if (pct < 0.1) return '<0.1%';
+    return '${pct.toStringAsFixed(1)}%';
   }
 }

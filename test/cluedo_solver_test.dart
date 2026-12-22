@@ -428,5 +428,357 @@ void main() {
       expect(restored.clueCardEvents.first.category, CardCategory.suspect);
       expect(restored.clueCardEvents.first.note, 'From magnifying glass');
     });
+
+    test(
+      '14. Failed accusation propagates in Stage 2 when 2 cards are locked',
+      () {
+        final state = _baseFourPlayerState(
+          clueCardEvents: const [
+            ClueCardEvent(
+              id: 'cc_s',
+              type: ClueCardEventType.cardRevealed,
+              ownerIndex: kEnvelopeOwnerIndex,
+              cardId: 'scarlett',
+            ),
+            ClueCardEvent(
+              id: 'cc_w',
+              type: ClueCardEventType.cardRevealed,
+              ownerIndex: kEnvelopeOwnerIndex,
+              cardId: 'dagger',
+            ),
+          ],
+          failedAccusations: const [
+            AccusationEvent(
+              id: 'a1',
+              accuserIndex: 1,
+              suspectId: 'scarlett',
+              weaponId: 'dagger',
+              roomId: 'study',
+            ),
+          ],
+        );
+        final result = solver.solve(state);
+        expect(result.hasContradiction, isFalse);
+        final studyProb = result.rankedByCategory[CardCategory.room]!
+            .firstWhere((cp) => cp.card.id == 'study');
+        expect(studyProb.probability, closeTo(0.0, 1e-9));
+        expect(studyProb.isProvenNotInEnvelope, isTrue);
+        expect(
+          result.deducedNotKeys.contains(markKey(kEnvelopeOwnerIndex, 'study')),
+          isTrue,
+        );
+      },
+    );
+
+    test('15. Clause intersection deduces single card when remSlots == 1', () {
+      // Alice (owner 2, handSize 5) already holds 4 known cards -> remSlots == 1.
+      // Two overlapping clauses reduce to {scarlett, rope} & {rope, study}
+      // (both length 2, neither forced by Rule 4) -> Rule 5 intersection proves
+      // Alice MUST hold rope!
+      final state = _baseFourPlayerState(
+        myCardIds: {'library', 'hall', 'white', 'candlestick', 'kitchen'},
+        manualMarks: {
+          markKey(2, 'mustard'): ManualMarkType.has,
+          markKey(2, 'green'): ManualMarkType.has,
+          markKey(2, 'peacock'): ManualMarkType.has,
+          markKey(2, 'ballroom'): ManualMarkType.has,
+        },
+        clues: const [
+          ClueEvent(
+            id: 'c1',
+            suggesterIndex: 0,
+            suspectId: 'scarlett',
+            weaponId: 'rope',
+            roomId: 'library',
+            passedPlayerIndices: [],
+            responderIndex: 1,
+          ),
+          ClueEvent(
+            id: 'c2',
+            suggesterIndex: 0,
+            suspectId: 'white',
+            weaponId: 'rope',
+            roomId: 'study',
+            passedPlayerIndices: [],
+            responderIndex: 1,
+          ),
+        ],
+      );
+      final result = solver.solve(state);
+      expect(result.hasContradiction, isFalse);
+      expect(result.ownerProbabilities[2]!['rope'], closeTo(1.0, 1e-9));
+      expect(result.deducedHasKeys.contains(markKey(2, 'rope')), isTrue);
+    });
+
+    test(
+      '15b. Rule 4 locking last slot satisfies sibling clause before Rule 5',
+      () {
+        final state = _baseFourPlayerState(
+          myCardIds: {'library', 'hall', 'white', 'candlestick', 'kitchen'},
+          manualMarks: {
+            markKey(2, 'mustard'): ManualMarkType.has,
+            markKey(2, 'green'): ManualMarkType.has,
+            markKey(2, 'peacock'): ManualMarkType.has,
+            markKey(2, 'plum'): ManualMarkType.has,
+          },
+          clues: const [
+            ClueEvent(
+              id: 'c1',
+              suggesterIndex: 0,
+              suspectId: 'scarlett',
+              weaponId: 'rope',
+              roomId: 'library',
+              passedPlayerIndices: [],
+              responderIndex: 1,
+            ),
+            ClueEvent(
+              id: 'c2',
+              suggesterIndex: 0,
+              suspectId: 'white',
+              weaponId: 'rope',
+              roomId: 'study',
+              passedPlayerIndices: [],
+              responderIndex: 1,
+            ),
+          ],
+        );
+        final result = solver.solve(state);
+        expect(result.hasContradiction, isFalse);
+        expect(result.ownerProbabilities[2]!['rope'], closeTo(1.0, 1e-9));
+        expect(result.envelopeProbabilities['scarlett'], closeTo(1.0, 1e-9));
+      },
+    );
+
+    test('16. Exact max disjoint subset catches contradiction greedy misses', () {
+      // Alice (owner 2, handSize 5) has 3 known cards -> remSlots == 2.
+      // c1 reduces to {scarlett, rope} (len 2 -> greedy picks FIRST, blocking c2 & c3).
+      // c2 = {scarlett, candlestick, kitchen} (len 3).
+      // c3 = {mustard, rope, study} (len 3).
+      // c4 = {plum, lead_pipe, hall} (len 3).
+      // Exact disjoint set = {c2, c3, c4} (size 3 > remSlots 2) -> contradiction!
+      final exactTrapState = _baseFourPlayerState(
+        myCardIds: {'library'},
+        manualMarks: {
+          markKey(2, 'white'): ManualMarkType.has,
+          markKey(2, 'green'): ManualMarkType.has,
+          markKey(2, 'peacock'): ManualMarkType.has,
+        },
+        clues: const [
+          ClueEvent(
+            id: 'c1',
+            suggesterIndex: 0,
+            suspectId: 'scarlett',
+            weaponId: 'rope',
+            roomId: 'library',
+            passedPlayerIndices: [],
+            responderIndex: 1,
+          ),
+          ClueEvent(
+            id: 'c2',
+            suggesterIndex: 0,
+            suspectId: 'scarlett',
+            weaponId: 'candlestick',
+            roomId: 'kitchen',
+            passedPlayerIndices: [],
+            responderIndex: 1,
+          ),
+          ClueEvent(
+            id: 'c3',
+            suggesterIndex: 0,
+            suspectId: 'mustard',
+            weaponId: 'rope',
+            roomId: 'study',
+            passedPlayerIndices: [],
+            responderIndex: 1,
+          ),
+          ClueEvent(
+            id: 'c4',
+            suggesterIndex: 0,
+            suspectId: 'plum',
+            weaponId: 'lead_pipe',
+            roomId: 'hall',
+            passedPlayerIndices: [],
+            responderIndex: 1,
+          ),
+        ],
+      );
+      final result = solver.solve(exactTrapState);
+      expect(result.hasContradiction, isTrue);
+    });
+
+    test('17. Solved category recommendation never picks opponent card', () {
+      // Weapon is solved (rope in Case File). You hold NO weapons.
+      // Recommendation MUST pick 'rope' (Case File card), not an opponent's weapon.
+      final state = _baseFourPlayerState(
+        myCardIds: {'white', 'kitchen', 'hall', 'ballroom', 'library'},
+        clueCardEvents: const [
+          ClueCardEvent(
+            id: 'cc1',
+            type: ClueCardEventType.cardRevealed,
+            ownerIndex: kEnvelopeOwnerIndex,
+            cardId: 'rope',
+          ),
+          ClueCardEvent(
+            id: 'cc2',
+            type: ClueCardEventType.cardRevealed,
+            ownerIndex: 2,
+            cardId: 'candlestick',
+          ),
+        ],
+      );
+      final result = solver.solve(state);
+      expect(result.hasContradiction, isFalse);
+      expect(result.recommendedSuggestion, isNotNull);
+      expect(result.recommendedSuggestion!.weapon.cardId, 'rope');
+      expect(
+        result.recommendedSuggestion!.weapon.reason,
+        contains('Case File'),
+      );
+    });
+
+    test('18. Input validation and Clue Card contradiction wording', () {
+      // Invalid shownCardId not part of suggested triple.
+      final badShown = _baseFourPlayerState(
+        clues: const [
+          ClueEvent(
+            id: 'c1',
+            suggesterIndex: 0,
+            suspectId: 'scarlett',
+            weaponId: 'rope',
+            roomId: 'kitchen',
+            responderIndex: 1,
+            shownCardId: 'candlestick',
+          ),
+        ],
+      );
+      expect(solver.solve(badShown).hasContradiction, isTrue);
+
+      // Invalid publicCardId not in deck.
+      final badPublic = const GameState(
+        edition: CluedoEdition.classicUk,
+        players: [
+          PlayerConfig(id: 'p1', name: 'You', handSize: 6, isMe: true),
+          PlayerConfig(id: 'p2', name: 'Alice', handSize: 6),
+          PlayerConfig(id: 'p3', name: 'Bob', handSize: 5),
+        ],
+        publicCardIds: {'nonexistent_card'},
+      );
+      expect(solver.solve(badPublic).hasContradiction, isTrue);
+
+      // Unsatisfiable Clue Card wording references Clue Card.
+      final badClueCard = _baseFourPlayerState(
+        clueCardEvents: const [
+          ClueCardEvent(
+            id: 'cc1',
+            type: ClueCardEventType.noCardsInCategory,
+            ownerIndex: 2,
+            category: CardCategory.weapon,
+          ),
+          ClueCardEvent(
+            id: 'cc2',
+            type: ClueCardEventType.hasCardInCategory,
+            ownerIndex: 2,
+            category: CardCategory.weapon,
+          ),
+        ],
+      );
+      final resCC = solver.solve(badClueCard);
+      expect(resCC.hasContradiction, isTrue);
+      expect(resCC.contradictionReason, contains('Clue Card'));
+    });
+
+    test(
+      '19. SIS estimates do not mark unproven cards as deduced or solved',
+      () {
+        final state = GameState(
+          edition: CluedoEdition.classicUk,
+          players: const [
+            PlayerConfig(id: 'p1', name: 'You', handSize: 3, isMe: true),
+            PlayerConfig(id: 'p2', name: 'Alice', handSize: 3),
+            PlayerConfig(id: 'p3', name: 'Bob', handSize: 3),
+            PlayerConfig(id: 'p4', name: 'Carol', handSize: 3),
+            PlayerConfig(id: 'p5', name: 'Dave', handSize: 3),
+            PlayerConfig(id: 'p6', name: 'Eve', handSize: 3),
+          ],
+          myCardIds: const {'white', 'rope', 'kitchen'},
+          clues: const [
+            ClueEvent(
+              id: 'c1',
+              suggesterIndex: 1,
+              suspectId: 'scarlett',
+              weaponId: 'dagger',
+              roomId: 'study',
+              passedPlayerIndices: [2],
+              responderIndex: 3,
+            ),
+            ClueEvent(
+              id: 'c2',
+              suggesterIndex: 2,
+              suspectId: 'mustard',
+              weaponId: 'revolver',
+              roomId: 'library',
+              passedPlayerIndices: [3, 4],
+              responderIndex: 5,
+            ),
+            ClueEvent(
+              id: 'c3',
+              suggesterIndex: 4,
+              suspectId: 'green',
+              weaponId: 'lead_pipe',
+              roomId: 'hall',
+              passedPlayerIndices: [5, 0],
+              responderIndex: 1,
+            ),
+          ],
+        );
+        final result = solver.solve(state);
+        expect(result.hasContradiction, isFalse);
+        expect(result.isExact, isFalse);
+        // No suspect or weapon is logically proven in the Case File here.
+        expect(result.isFullySolved, isFalse);
+        expect(
+          result
+              .rankedByCategory[CardCategory.suspect]!
+              .first
+              .isSolvedInEnvelope,
+          isFalse,
+        );
+        expect(
+          result
+              .rankedByCategory[CardCategory.weapon]!
+              .first
+              .isSolvedInEnvelope,
+          isFalse,
+        );
+      },
+    );
+
+    test('20. suggestedNextPlayerIndex skips eliminated accusers', () {
+      final controller = GameController(
+        initialState: _baseFourPlayerState(
+          clues: const [
+            ClueEvent(
+              id: 'c1',
+              suggesterIndex: 0,
+              suspectId: 'scarlett',
+              weaponId: 'rope',
+              roomId: 'kitchen',
+              responderIndex: 1,
+            ),
+          ],
+          failedAccusations: const [
+            AccusationEvent(
+              id: 'a1',
+              accuserIndex: 1, // Alice eliminated
+              suspectId: 'mustard',
+              weaponId: 'dagger',
+              roomId: 'study',
+            ),
+          ],
+        ),
+        startInGame: true,
+      );
+      expect(controller.suggestedNextPlayerIndex, 2); // Skips Alice to Bob!
+    });
   });
 }

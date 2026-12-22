@@ -17,12 +17,13 @@ class HomeShell extends StatefulWidget {
 
 class _HomeShellState extends State<HomeShell> {
   int _selectedTab = 0;
-  String? _lastShownBanner;
+  int _lastHandledBannerVersion = 0;
 
   @override
   void initState() {
     super.initState();
     widget.controller.addListener(_onControllerChanged);
+    _checkPendingBanner();
   }
 
   @override
@@ -32,9 +33,14 @@ class _HomeShellState extends State<HomeShell> {
   }
 
   void _onControllerChanged() {
+    _checkPendingBanner();
+  }
+
+  void _checkPendingBanner() {
     final banner = widget.controller.lastDeductionBanner;
-    if (banner != null && banner != _lastShownBanner && mounted) {
-      _lastShownBanner = banner;
+    final version = widget.controller.bannerVersion;
+    if (banner != null && version != _lastHandledBannerVersion && mounted) {
+      _lastHandledBannerVersion = version;
       widget.controller.clearBanner();
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
@@ -48,8 +54,6 @@ class _HomeShellState extends State<HomeShell> {
             ),
           );
       });
-    } else if (banner == null) {
-      _lastShownBanner = null;
     }
   }
 
@@ -143,7 +147,10 @@ class _HomeShellState extends State<HomeShell> {
               controller: controller,
               onJumpToClueLog: () => setState(() => _selectedTab = 2),
             ),
-            DetectiveSheetScreen(controller: controller),
+            DetectiveSheetScreen(
+              controller: controller,
+              onJumpToClueLog: () => setState(() => _selectedTab = 2),
+            ),
             ClueLogScreen(controller: controller),
           ],
         ),

@@ -53,9 +53,13 @@ class _CardInspectorBody extends StatelessWidget {
           statusLabel = 'Held by ${state.ownerName(definiteOwner)}';
           statusColor = theme.colorScheme.onSurfaceVariant;
         } else {
+          final envKey = markKey(kEnvelopeOwnerIndex, card.id);
+          final envProvenZero =
+              result.directNotKeys.contains(envKey) ||
+              result.deducedNotKeys.contains(envKey);
           final envP = result.envelopeProbabilities[card.id] ?? 0.0;
           statusLabel =
-              '${AppTheme.formatPercentPrecise(envP)} Case File chance';
+              '${AppTheme.formatPercentPrecise(envP, isProvenZero: envProvenZero, isProvenOne: false)} Case File chance';
           statusColor = catColor;
         }
 
@@ -153,6 +157,12 @@ class _CardInspectorBody extends StatelessWidget {
                       probability:
                           result.ownerProbabilities[owner]?[card.id] ?? 0.0,
                       manualMark: state.manualMarks[markKey(owner, card.id)],
+                      isDirectHas: result.directHasKeys.contains(
+                        markKey(owner, card.id),
+                      ),
+                      isDirectNot: result.directNotKeys.contains(
+                        markKey(owner, card.id),
+                      ),
                       isDeducedHas: result.deducedHasKeys.contains(
                         markKey(owner, card.id),
                       ),
@@ -190,6 +200,8 @@ class _OwnerProbabilityRow extends StatelessWidget {
     required this.isEnvelope,
     required this.probability,
     required this.manualMark,
+    required this.isDirectHas,
+    required this.isDirectNot,
     required this.isDeducedHas,
     required this.isDeducedNot,
     required this.accentColor,
@@ -200,6 +212,8 @@ class _OwnerProbabilityRow extends StatelessWidget {
   final bool isEnvelope;
   final double probability;
   final ManualMarkType? manualMark;
+  final bool isDirectHas;
+  final bool isDirectNot;
   final bool isDeducedHas;
   final bool isDeducedNot;
   final Color accentColor;
@@ -254,10 +268,14 @@ class _OwnerProbabilityRow extends StatelessWidget {
                   ),
                 ),
               Text(
-                AppTheme.formatPercentPrecise(probability),
+                AppTheme.formatPercentPrecise(
+                  probability,
+                  isProvenZero: isDirectNot || isDeducedNot || notSelected,
+                  isProvenOne: isDirectHas || isDeducedHas || hasSelected,
+                ),
                 style: theme.textTheme.bodyMedium?.copyWith(
                   fontWeight: FontWeight.w700,
-                  color: probability >= 0.99999
+                  color: (isDirectHas || isDeducedHas || hasSelected)
                       ? accentColor
                       : theme.colorScheme.onSurface,
                 ),

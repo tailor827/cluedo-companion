@@ -81,6 +81,7 @@ class _SetupScreenState extends State<SetupScreen> {
     if (newSum > CluedoEditionData.defaultDealtCards) return;
     setState(() {
       _handSizes[index] = next;
+      _trimPublicCardsIfNeeded();
       if (_expectedPublic > 0) {
         _showPublicSection = true;
       }
@@ -93,6 +94,16 @@ class _SetupScreenState extends State<SetupScreen> {
   void _trimMyCardsIfNeeded() {
     while (_myCardIds.length > _myTargetHandSize) {
       _myCardIds.remove(_myCardIds.last);
+    }
+  }
+
+  void _trimPublicCardsIfNeeded() {
+    final target = _expectedPublic < 0 ? 0 : _expectedPublic;
+    while (_publicCardIds.length > target) {
+      _publicCardIds.remove(_publicCardIds.last);
+    }
+    if (target == 0) {
+      _showPublicSection = false;
     }
   }
 
@@ -133,7 +144,7 @@ class _SetupScreenState extends State<SetupScreen> {
     if (_expectedPublic < 0) {
       return 'Total cards in hands exceed 18.';
     }
-    if (_expectedPublic > 0 && _publicCardIds.length != _expectedPublic) {
+    if (_publicCardIds.length != _expectedPublic) {
       return 'Select $_expectedPublic face-up public card${_expectedPublic == 1 ? '' : 's'} (or adjust hand sizes to total 18).';
     }
     if (_myCardIds.length > _myTargetHandSize) {

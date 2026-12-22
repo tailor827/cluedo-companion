@@ -41,6 +41,13 @@ class _DashboardScreenState extends State<DashboardScreen> {
             onInspectLog: widget.onJumpToClueLog,
           ),
           const SizedBox(height: 14),
+        ] else if (result.isInconclusive) ...[
+          _InconclusiveBanner(
+            reason:
+                result.inconclusiveReason ??
+                'Too tightly constrained for quick probability estimation; proven deductions are still shown.',
+          ),
+          const SizedBox(height: 14),
         ],
         _CaseFileHeroCard(
           controller: widget.controller,
@@ -59,6 +66,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
               showLogClueSheet(
                 context: context,
                 controller: widget.controller,
+                prefillActorIndex: state.myPlayerIndex >= 0
+                    ? state.myPlayerIndex
+                    : null,
                 prefillSuspectId: rec.suspect.cardId,
                 prefillWeaponId: rec.weapon.cardId,
                 prefillRoomId: rec.room.cardId,
@@ -77,6 +87,49 @@ class _DashboardScreenState extends State<DashboardScreen> {
           const SizedBox(height: 14),
         ],
       ],
+    );
+  }
+}
+
+class _InconclusiveBanner extends StatelessWidget {
+  const _InconclusiveBanner({required this.reason});
+
+  final String reason;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final accent = theme.colorScheme.tertiary;
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: accent.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: accent.withValues(alpha: 0.6)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(Icons.info_outline, color: accent),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Estimate Inconclusive',
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    color: accent,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(reason, style: theme.textTheme.bodySmall),
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -439,7 +492,11 @@ class _TopPickTile extends StatelessWidget {
               Text(
                 pick == null
                     ? '—'
-                    : AppTheme.formatPercentPrecise(pick!.probability),
+                    : AppTheme.formatPercentPrecise(
+                        pick!.probability,
+                        isProvenZero: pick!.isEliminated,
+                        isProvenOne: pick!.isSolvedInEnvelope,
+                      ),
                 style: TextStyle(
                   fontSize: 14,
                   fontWeight: FontWeight.w800,
@@ -592,7 +649,7 @@ class _CategoryBreakdownCard extends StatelessWidget {
                 ),
                 const Spacer(),
                 Text(
-                  '${items.where((i) => i.probability > 0.00001).length} remaining',
+                  '${items.where((i) => !i.isEliminated).length} remaining',
                   style: theme.textTheme.bodySmall?.copyWith(
                     color: theme.colorScheme.onSurfaceVariant,
                   ),
@@ -658,7 +715,11 @@ class _CategoryBreakdownCard extends StatelessWidget {
                               ),
                             ),
                           Text(
-                            AppTheme.formatPercentPrecise(cp.probability),
+                            AppTheme.formatPercentPrecise(
+                              cp.probability,
+                              isProvenZero: cp.isEliminated,
+                              isProvenOne: cp.isSolvedInEnvelope,
+                            ),
                             style: theme.textTheme.bodyMedium?.copyWith(
                               fontWeight: FontWeight.w700,
                               color: cp.isSolvedInEnvelope

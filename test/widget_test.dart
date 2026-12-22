@@ -232,4 +232,143 @@ void main() {
     expect(event.ownerIndex, kEnvelopeOwnerIndex);
     expect(controller.result.envelopeProbabilities[event.cardId!], 1.0);
   });
+
+  testWidgets('Setup trims stale public cards when hand sizes return to 18', (
+    WidgetTester tester,
+  ) async {
+    final controller = GameController();
+    await tester.pumpWidget(CluedoApp(initialController: controller));
+    await tester.pumpAndSettle();
+
+    // Lower first player's hand size (5 -> 4), creating 1 public card slot.
+    await tester.tap(find.byIcon(Icons.remove_circle_outline).first);
+    await tester.pumpAndSettle();
+
+    final listScrollable = find.byWidgetPredicate(
+      (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+    );
+
+    // Select a public card (Miss Scarlett is the first chip in public section).
+    await tester.scrollUntilVisible(
+      find.text('Face-Up / Public Cards (0/1)'),
+      200,
+      scrollable: listScrollable,
+    );
+    expect(find.text('Face-Up / Public Cards (0/1)'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.widgetWithText(FilterChip, 'Miss Scarlett').last,
+      200,
+      scrollable: listScrollable,
+    );
+    await tester.tap(find.widgetWithText(FilterChip, 'Miss Scarlett').last);
+    await tester.pumpAndSettle();
+    expect(find.text('Face-Up / Public Cards (1/1)'), findsOneWidget);
+
+    // Raise hand size back to 18 (4 -> 5).
+    await tester.scrollUntilVisible(
+      find.text('Players (4)'),
+      -200,
+      scrollable: listScrollable,
+    );
+    await tester.tap(find.byIcon(Icons.add_circle_outline).first);
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('Face-Up / Public Cards'), findsNothing);
+
+    await tester.scrollUntilVisible(
+      find.text('Start Investigation'),
+      300,
+      scrollable: listScrollable,
+    );
+    await tester.tap(find.text('Start Investigation'));
+    await tester.pumpAndSettle();
+
+    expect(controller.state.publicCardIds, isEmpty);
+    expect(controller.result.hasContradiction, isFalse);
+  });
+
+  testWidgets('Log This prefills Me and hides players after responder', (
+    WidgetTester tester,
+  ) async {
+    final controller = GameController(
+      initialState: GameController.createDemoGame(),
+      startInGame: true,
+    );
+    await tester.pumpWidget(CluedoApp(initialController: controller));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Log This'));
+    await tester.pumpAndSettle();
+
+    // "You" (index 0) should be selected as suggester even though last clue was Bob.
+    final youChoice = tester.widget<ChoiceChip>(
+      find.widgetWithText(ChoiceChip, 'You').first,
+    );
+    expect(youChoice.selected, isTrue);
+
+    // Select Alice (clockwise immediately after You) as responder.
+    await tester.scrollUntilVisible(
+      find.text('Who disproved (showed a card)?'),
+      200,
+      scrollable: find.byType(Scrollable).last,
+    );
+    await tester.tap(find.widgetWithText(ChoiceChip, 'Alice').last);
+    await tester.pumpAndSettle();
+
+    // Nobody sits strictly between You and Alice, so Bob/Carol must NOT appear as passers.
+    expect(
+      find.text('No players between suggester and responder'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('Demo banner shows immediately on entering game', (
+    WidgetTester tester,
+  ) async {
+    await tester.pumpWidget(const CluedoApp());
+    await tester.tap(find.text('Try Demo Case'));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('Loaded demo case'), findsOneWidget);
+  });
+
+  testWidgets(
+    'Detective Sheet guards locked cells and shows contradiction banner',
+    (WidgetTester tester) async {
+      final controller = GameController(
+        initialState: GameController.createDemoGame(),
+        startInGame: true,
+      );
+      await tester.pumpWidget(CluedoApp(initialController: controller));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Sheet'));
+      await tester.pumpAndSettle();
+
+      // 'white' belongs to You (owner 1) from initial hand setup -> locked.
+      final lockedCell = find.byKey(const ValueKey('sheet_1_white'));
+      await tester.tap(lockedCell);
+      await tester.pumpAndSettle();
+
+      expect(
+        controller.state.manualMarks.containsKey(markKey(1, 'white')),
+        isFalse,
+      );
+      expect(
+        find.textContaining('Locked by setup or Clue Log'),
+        findsOneWidget,
+      );
+
+      // Triggering a contradiction programmatically shows banner on Sheet too.
+      controller.setManualMark(
+        kEnvelopeOwnerIndex,
+        'white',
+        ManualMarkType.has,
+      );
+      await tester.pumpAndSettle();
+
+      expect(controller.result.hasContradiction, isTrue);
+      expect(find.text('Log'), findsOneWidget);
+    },
+  );
 }

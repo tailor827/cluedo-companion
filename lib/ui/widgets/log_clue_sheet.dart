@@ -9,6 +9,7 @@ Future<bool?> showLogClueSheet({
   required BuildContext context,
   required GameController controller,
   ClueEvent? editingClue,
+  int? prefillActorIndex,
   String? prefillSuspectId,
   String? prefillWeaponId,
   String? prefillRoomId,
@@ -21,6 +22,7 @@ Future<bool?> showLogClueSheet({
     builder: (ctx) => _LogClueSheetBody(
       controller: controller,
       editingClue: editingClue,
+      prefillActorIndex: prefillActorIndex,
       prefillSuspectId: prefillSuspectId,
       prefillWeaponId: prefillWeaponId,
       prefillRoomId: prefillRoomId,
@@ -34,6 +36,7 @@ class _LogClueSheetBody extends StatefulWidget {
   const _LogClueSheetBody({
     required this.controller,
     this.editingClue,
+    this.prefillActorIndex,
     this.prefillSuspectId,
     this.prefillWeaponId,
     this.prefillRoomId,
@@ -41,6 +44,7 @@ class _LogClueSheetBody extends StatefulWidget {
 
   final GameController controller;
   final ClueEvent? editingClue;
+  final int? prefillActorIndex;
   final String? prefillSuspectId;
   final String? prefillWeaponId;
   final String? prefillRoomId;
@@ -96,7 +100,13 @@ class _LogClueSheetBodyState extends State<_LogClueSheetBody> {
       _shownCardId = editing.shownCardId;
       _noteController = TextEditingController(text: editing.note ?? '');
     } else {
-      _actorIndex = widget.controller.suggestedNextPlayerIndex;
+      final prefillActor = widget.prefillActorIndex;
+      _actorIndex =
+          (prefillActor != null &&
+              prefillActor >= 0 &&
+              prefillActor < state.players.length)
+          ? prefillActor
+          : widget.controller.suggestedNextPlayerIndex;
       _suspectId = widget.prefillSuspectId ?? _suspects.first.id;
       _weaponId = widget.prefillWeaponId ?? _weapons.first.id;
       _roomId = widget.prefillRoomId ?? _rooms.first.id;
@@ -127,19 +137,22 @@ class _LogClueSheetBodyState extends State<_LogClueSheetBody> {
     return order;
   }
 
+  List<int> _possiblePassers(int suggester, int? responder) {
+    final n = widget.controller.state.players.length;
+    final passers = <int>[];
+    for (int offset = 1; offset < n; offset++) {
+      final p = (suggester + offset) % n;
+      if (responder != null && p == responder) break;
+      passers.add(p);
+    }
+    return passers;
+  }
+
   Set<int> _defaultPassed({
     required int playerCount,
     required int suggester,
     required int? responder,
-  }) {
-    final passed = <int>{};
-    for (int offset = 1; offset < playerCount; offset++) {
-      final p = (suggester + offset) % playerCount;
-      if (responder != null && p == responder) break;
-      passed.add(p);
-    }
-    return passed;
-  }
+  }) => _possiblePassers(suggester, responder).toSet();
 
   void _onActorChanged(int newActor) {
     final n = widget.controller.state.players.length;
@@ -226,11 +239,9 @@ class _LogClueSheetBodyState extends State<_LogClueSheetBody> {
       return;
     }
 
-    final cleanPassed =
-        _passedIndices
-            .where((p) => p != _actorIndex && p != _responderIndex)
-            .toList()
-          ..sort();
+    final validPassers = _possiblePassers(_actorIndex, _responderIndex).toSet();
+    final cleanPassed = _passedIndices.where(validPassers.contains).toList()
+      ..sort();
 
     final event = ClueEvent(
       id: widget.editingClue?.id ?? widget.controller.nextId('clue'),
@@ -409,26 +420,41 @@ class _LogClueSheetBodyState extends State<_LogClueSheetBody> {
                             style: theme.textTheme.labelLarge,
                           ),
                           const SizedBox(height: 8),
-                          Wrap(
-                            spacing: 8,
-                            runSpacing: 8,
-                            children: [
-                              for (final pIdx in clockwise)
-                                if (pIdx != _responderIndex)
-                                  FilterChip(
-                                    label: Text(state.players[pIdx].name),
-                                    selected: _passedIndices.contains(pIdx),
-                                    onSelected: (selected) {
-                                      setState(() {
-                                        if (selected) {
-                                          _passedIndices.add(pIdx);
-                                        } else {
-                                          _passedIndices.remove(pIdx);
-                                        }
-                                      });
-                                    },
+                          Builder(
+                            builder: (_) {
+                              final possiblePassers = _possiblePassers(
+                                _actorIndex,
+                                _responderIndex,
+                              );
+                              if (possiblePassers.isEmpty) {
+                                return Text(
+                                  'No players between suggester and responder',
+                                  style: theme.textTheme.bodySmall?.copyWith(
+                                    color: theme.colorScheme.onSurfaceVariant,
                                   ),
-                            ],
+                                );
+                              }
+                              return Wrap(
+                                spacing: 8,
+                                runSpacing: 8,
+                                children: [
+                                  for (final pIdx in possiblePassers)
+                                    FilterChip(
+                                      label: Text(state.players[pIdx].name),
+                                      selected: _passedIndices.contains(pIdx),
+                                      onSelected: (selected) {
+                                        setState(() {
+                                          if (selected) {
+                                            _passedIndices.add(pIdx);
+                                          } else {
+                                            _passedIndices.remove(pIdx);
+                                          }
+                                        });
+                                      },
+                                    ),
+                                ],
+                              );
+                            },
                           ),
                           if (_responderIndex != null) ...[
                             const SizedBox(height: 18),

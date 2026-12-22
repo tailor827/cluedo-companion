@@ -7,9 +7,14 @@ import '../theme/app_theme.dart';
 import '../widgets/card_inspector_sheet.dart';
 
 class DetectiveSheetScreen extends StatelessWidget {
-  const DetectiveSheetScreen({super.key, required this.controller});
+  const DetectiveSheetScreen({
+    super.key,
+    required this.controller,
+    required this.onJumpToClueLog,
+  });
 
   final GameController controller;
+  final VoidCallback onJumpToClueLog;
 
   static const double _cardColWidth = 136;
   static const double _cellColWidth = 68;
@@ -30,7 +35,9 @@ class DetectiveSheetScreen extends StatelessWidget {
     int certainCountFor(int owner) {
       int count = 0;
       for (final card in cards) {
-        if ((result.ownerProbabilities[owner]?[card.id] ?? 0.0) >= 0.99999) {
+        final key = markKey(owner, card.id);
+        if (result.directHasKeys.contains(key) ||
+            result.deducedHasKeys.contains(key)) {
           count++;
         }
       }
@@ -47,6 +54,67 @@ class DetectiveSheetScreen extends StatelessWidget {
 
     return Column(
       children: [
+        if (result.hasContradiction)
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            color: theme.colorScheme.errorContainer.withValues(alpha: 0.55),
+            child: Row(
+              children: [
+                Icon(
+                  Icons.warning_amber_rounded,
+                  size: 18,
+                  color: theme.colorScheme.error,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    result.contradictionReason ?? 'Conflicting clues detected.',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onErrorContainer,
+                      fontWeight: FontWeight.w600,
+                    ),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                TextButton(
+                  onPressed: onJumpToClueLog,
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                  ),
+                  child: const Text('Log'),
+                ),
+              ],
+            ),
+          )
+        else if (result.isInconclusive)
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            color: theme.colorScheme.tertiary.withValues(alpha: 0.14),
+            child: Row(
+              children: [
+                Icon(
+                  Icons.info_outline,
+                  size: 18,
+                  color: theme.colorScheme.tertiary,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    result.inconclusiveReason ??
+                        'Estimates inconclusive; proven deductions are still shown.',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
+            ),
+          ),
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
           child: Wrap(
@@ -372,7 +440,7 @@ class _SheetCell extends StatelessWidget {
           : AppColors.steelBlue;
       bgColor = heatColor.withValues(alpha: heatAlpha);
       content = Text(
-        AppTheme.formatPercent(prob),
+        AppTheme.formatPercent(prob, isProvenZero: false, isProvenOne: false),
         style: TextStyle(
           fontSize: 11,
           fontWeight: prob >= 0.3 ? FontWeight.w800 : FontWeight.w500,
@@ -381,8 +449,26 @@ class _SheetCell extends StatelessWidget {
       );
     }
 
+    final isLocked = controller.isCellLockedByEvidence(owner, cardId);
+
     return InkWell(
-      onTap: () => controller.cycleManualMark(owner, cardId),
+      onTap: () {
+        if (isLocked) {
+          ScaffoldMessenger.of(context)
+            ..hideCurrentSnackBar()
+            ..showSnackBar(
+              const SnackBar(
+                content: Text(
+                  'Locked by setup or Clue Log — edit the Clue Log or tap the card name to inspect.',
+                ),
+                behavior: SnackBarBehavior.floating,
+                duration: Duration(seconds: 2),
+              ),
+            );
+          return;
+        }
+        controller.cycleManualMark(owner, cardId);
+      },
       child: Container(
         width: width,
         height: height,

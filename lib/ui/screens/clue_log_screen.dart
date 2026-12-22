@@ -4,6 +4,13 @@ import '../../models/game_models.dart';
 import '../../state/game_controller.dart';
 import '../widgets/log_clue_sheet.dart';
 
+String _safePlayerName(GameState state, int index) {
+  if (index >= 0 && index < state.players.length) {
+    return state.players[index].name;
+  }
+  return 'Player ${index + 1}';
+}
+
 class ClueLogScreen extends StatelessWidget {
   const ClueLogScreen({super.key, required this.controller});
 
@@ -88,7 +95,7 @@ class ClueLogScreen extends StatelessWidget {
                   ),
                 ),
                 subtitle: Text(
-                  'Ruled out by ${state.players[acc.accuserIndex].name}',
+                  'Ruled out by ${_safePlayerName(state, acc.accuserIndex)}',
                   style: theme.textTheme.bodySmall,
                 ),
                 trailing: IconButton(
@@ -157,7 +164,7 @@ class _ClueTile extends StatelessWidget {
     final theme = Theme.of(context);
     final cardMap = state.cardMap;
 
-    final suggester = state.players[clue.suggesterIndex].name;
+    final suggester = _safePlayerName(state, clue.suggesterIndex);
     final sName = cardMap[clue.suspectId]?.name ?? clue.suspectId;
     final wName = cardMap[clue.weaponId]?.name ?? clue.weaponId;
     final rName = cardMap[clue.roomId]?.name ?? clue.roomId;
@@ -170,9 +177,9 @@ class _ClueTile extends StatelessWidget {
     final responderText = clue.responderIndex == null
         ? 'Nobody disproved'
         : clue.shownCardId != null
-        ? '${state.players[clue.responderIndex!].name} showed '
+        ? '${_safePlayerName(state, clue.responderIndex!)} showed '
               '${cardMap[clue.shownCardId!]?.name ?? clue.shownCardId!}'
-        : '${state.players[clue.responderIndex!].name} showed a secret card';
+        : '${_safePlayerName(state, clue.responderIndex!)} showed a secret card';
 
     return Card(
       child: Padding(

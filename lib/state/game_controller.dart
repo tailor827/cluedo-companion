@@ -19,6 +19,7 @@ class GameController extends ChangeNotifier {
   bool _isDarkMode = true;
   final List<GameState> _undoStack = [];
   String? _lastDeductionBanner;
+  int _bannerVersion = 0;
   int _idCounter = 100;
 
   GameState get state => _state;
@@ -27,13 +28,46 @@ class GameController extends ChangeNotifier {
   bool get isDarkMode => _isDarkMode;
   bool get canUndo => _undoStack.isNotEmpty;
   String? get lastDeductionBanner => _lastDeductionBanner;
+  int get bannerVersion => _bannerVersion;
 
   String nextId(String prefix) => '${prefix}_${_idCounter++}';
 
   int get suggestedNextPlayerIndex {
-    if (_state.players.isEmpty) return 0;
-    if (_state.clues.isEmpty) return 0;
-    return (_state.clues.last.suggesterIndex + 1) % _state.players.length;
+    final n = _state.players.length;
+    if (n == 0) return 0;
+    final start = _state.clues.isEmpty
+        ? 0
+        : (_state.clues.last.suggesterIndex + 1) % n;
+    final eliminated = _state.failedAccusations
+        .map((a) => a.accuserIndex)
+        .toSet();
+    for (int offset = 0; offset < n; offset++) {
+      final candidate = (start + offset) % n;
+      if (!eliminated.contains(candidate)) return candidate;
+    }
+    return start;
+  }
+
+  bool isCellLockedByEvidence(int ownerIndex, String cardId) {
+    final key = markKey(ownerIndex, cardId);
+    if (_state.manualMarks.containsKey(key)) return false;
+    if (_state.publicCardIds.isNotEmpty &&
+        ownerIndex == _state.publicOwnerIndex) {
+      return true;
+    }
+    if (ownerIndex == _state.myOwnerIndex &&
+        _state.myCardIds.contains(cardId)) {
+      return true;
+    }
+    return _result.directHasKeys.contains(key) ||
+        _result.directNotKeys.contains(key);
+  }
+
+  void _setBanner(String? message) {
+    _lastDeductionBanner = message;
+    if (message != null) {
+      _bannerVersion++;
+    }
   }
 
   static GameState _createEmptyState() {
@@ -150,8 +184,9 @@ class GameController extends ChangeNotifier {
 
   void loadDemoGame() {
     startNewGame(createDemoGame());
-    _lastDeductionBanner =
-        'Loaded demo case — notice how Scarlett, Dagger, and Dining Room spiked!';
+    _setBanner(
+      'Loaded demo case — notice how Scarlett, Dagger, and Dining Room spiked!',
+    );
     notifyListeners();
   }
 
@@ -160,7 +195,7 @@ class GameController extends ChangeNotifier {
     _pushUndo();
     _state = _state.copyWith(clues: [..._state.clues, clue]);
     _result = _solver.solve(_state);
-    _lastDeductionBanner = _detectNewDeduction(prevResult, _result);
+    _setBanner(_detectNewDeduction(prevResult, _result));
     notifyListeners();
   }
 
@@ -172,7 +207,7 @@ class GameController extends ChangeNotifier {
     updatedList[idx] = updated;
     _state = _state.copyWith(clues: updatedList);
     _result = _solver.solve(_state);
-    _lastDeductionBanner = null;
+    _setBanner(null);
     notifyListeners();
   }
 
@@ -182,7 +217,7 @@ class GameController extends ChangeNotifier {
       clues: _state.clues.where((c) => c.id != id).toList(growable: false),
     );
     _result = _solver.solve(_state);
-    _lastDeductionBanner = null;
+    _setBanner(null);
     notifyListeners();
   }
 
@@ -191,7 +226,7 @@ class GameController extends ChangeNotifier {
     _pushUndo();
     _state = _state.copyWith(clueCardEvents: [..._state.clueCardEvents, event]);
     _result = _solver.solve(_state);
-    _lastDeductionBanner = _detectNewDeduction(prevResult, _result);
+    _setBanner(_detectNewDeduction(prevResult, _result));
     notifyListeners();
   }
 
@@ -203,7 +238,7 @@ class GameController extends ChangeNotifier {
           .toList(growable: false),
     );
     _result = _solver.solve(_state);
-    _lastDeductionBanner = null;
+    _setBanner(null);
     notifyListeners();
   }
 
@@ -214,7 +249,7 @@ class GameController extends ChangeNotifier {
       failedAccusations: [..._state.failedAccusations, accusation],
     );
     _result = _solver.solve(_state);
-    _lastDeductionBanner = _detectNewDeduction(prevResult, _result);
+    _setBanner(_detectNewDeduction(prevResult, _result));
     notifyListeners();
   }
 
@@ -226,13 +261,14 @@ class GameController extends ChangeNotifier {
           .toList(growable: false),
     );
     _result = _solver.solve(_state);
-    _lastDeductionBanner = null;
+    _setBanner(null);
     notifyListeners();
   }
 
   /// Cycles manual mark on `(ownerIndex, cardId)`:
   /// `Auto -> Has -> DoesNotHave -> Auto`.
   void cycleManualMark(int ownerIndex, String cardId) {
+    final prevResult = _result;
     _pushUndo();
     final key = markKey(ownerIndex, cardId);
     final updated = Map<String, ManualMarkType>.from(_state.manualMarks);
@@ -246,11 +282,12 @@ class GameController extends ChangeNotifier {
     }
     _state = _state.copyWith(manualMarks: updated);
     _result = _solver.solve(_state);
-    _lastDeductionBanner = null;
+    _setBanner(_detectNewDeduction(prevResult, _result));
     notifyListeners();
   }
 
   void setManualMark(int ownerIndex, String cardId, ManualMarkType? mark) {
+    final prevResult = _result;
     _pushUndo();
     final key = markKey(ownerIndex, cardId);
     final updated = Map<String, ManualMarkType>.from(_state.manualMarks);
@@ -261,7 +298,7 @@ class GameController extends ChangeNotifier {
     }
     _state = _state.copyWith(manualMarks: updated);
     _result = _solver.solve(_state);
-    _lastDeductionBanner = null;
+    _setBanner(_detectNewDeduction(prevResult, _result));
     notifyListeners();
   }
 
@@ -269,7 +306,7 @@ class GameController extends ChangeNotifier {
     if (_undoStack.isEmpty) return;
     _state = _undoStack.removeLast();
     _result = _solver.solve(_state);
-    _lastDeductionBanner = null;
+    _setBanner(null);
     notifyListeners();
   }
 
@@ -293,16 +330,19 @@ class GameController extends ChangeNotifier {
     if (after.hasContradiction) {
       return 'Contradiction detected! Check your Clue Log.';
     }
+    if (after.isInconclusive && !before.isInconclusive) {
+      return 'Probabilities inconclusive; proven deductions are still shown.';
+    }
     final cardMap = _state.cardMap;
 
-    // Prioritize newly solved Case File categories.
+    // Prioritize newly solved Case File categories (proven only).
     final newlySolvedEnv = <String>[];
     for (final cat in CardCategory.values) {
       final beforeTop = before.topCardFor(cat);
       final afterTop = after.topCardFor(cat);
       if (afterTop != null &&
-          afterTop.probability >= 0.99999 &&
-          (beforeTop == null || beforeTop.probability < 0.99999)) {
+          afterTop.isSolvedInEnvelope &&
+          !(beforeTop?.isSolvedInEnvelope ?? false)) {
         newlySolvedEnv.add('${afterTop.card.name} (${cat.roleLabel})');
       }
     }

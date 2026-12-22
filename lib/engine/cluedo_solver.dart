@@ -8,18 +8,19 @@ class CardProbability {
     required this.card,
     required this.probability,
     required this.lockedOwnerIndex,
+    required this.isProvenNotInEnvelope,
   });
 
   final CluedoCard card;
   final double probability;
   final int? lockedOwnerIndex;
+  final bool isProvenNotInEnvelope;
 
-  bool get isSolvedInEnvelope =>
-      lockedOwnerIndex == kEnvelopeOwnerIndex || probability >= 0.99999;
+  bool get isSolvedInEnvelope => lockedOwnerIndex == kEnvelopeOwnerIndex;
 
   bool get isEliminated =>
-      (lockedOwnerIndex != null && lockedOwnerIndex != kEnvelopeOwnerIndex) ||
-      probability <= 0.00001;
+      isProvenNotInEnvelope ||
+      (lockedOwnerIndex != null && lockedOwnerIndex != kEnvelopeOwnerIndex);
 }
 
 class SolutionTriple {
@@ -72,6 +73,8 @@ class SolverResult {
     required this.samplesEvaluated,
     required this.hasContradiction,
     this.contradictionReason,
+    this.isInconclusive = false,
+    this.inconclusiveReason,
   });
 
   final Map<String, double> envelopeProbabilities;
@@ -87,13 +90,15 @@ class SolverResult {
   final int samplesEvaluated;
   final bool hasContradiction;
   final String? contradictionReason;
+  final bool isInconclusive;
+  final String? inconclusiveReason;
 
   bool get isFullySolved {
-    if (hasContradiction) return false;
+    if (hasContradiction || isInconclusive) return false;
     return CardCategory.values.every((cat) {
       final list = rankedByCategory[cat];
       if (list == null || list.isEmpty) return false;
-      return list.first.probability >= 0.99999;
+      return list.first.isSolvedInEnvelope;
     });
   }
 
@@ -105,19 +110,28 @@ class SolverResult {
 
   int? definiteOwnerOf(String cardId, int maxOwnerIndex) {
     for (int owner = 0; owner <= maxOwnerIndex; owner++) {
-      final prob = ownerProbabilities[owner]?[cardId] ?? 0.0;
-      if (prob >= 0.99999) return owner;
+      final key = markKey(owner, cardId);
+      if (directHasKeys.contains(key) || deducedHasKeys.contains(key)) {
+        return owner;
+      }
     }
     return null;
   }
 }
 
 class _Clause {
-  _Clause({required this.owner, required this.cardIndices});
+  _Clause({
+    required this.owner,
+    required this.cardIndices,
+    this.isClueCard = false,
+  });
 
   final int owner;
   final List<int> cardIndices;
+  final bool isClueCard;
 }
+
+enum _SatStatus { satisfiable, unsatisfiable, unknown }
 
 class _WeightedWorld {
   _WeightedWorld({
@@ -135,6 +149,8 @@ class CluedoSolver {
   const CluedoSolver();
 
   static const int _exactNodeBudget = 30000;
+  static const int _satNodeBudget = 100000;
+  static const int _disjointNodeBudget = 2000;
   static const int _sisTargetSamples = 3500;
   static const int _sisMaxAttempts = 12000;
   static const double _probZeroTol = 1e-9;
@@ -161,6 +177,15 @@ class CluedoSolver {
     }
 
     final expectedPublic = state.publicCardIds.length;
+    if (state.publicCardIds.any((id) => !cardIndexById.containsKey(id))) {
+      return _contradictionResult(
+        state,
+        maxOwner,
+        'Invalid public card ID in game setup.',
+        const {},
+        const {},
+      );
+    }
     final totalHands = state.totalPlayerCards;
     if (totalHands + expectedPublic + CluedoEditionData.envelopeSize !=
         numCards) {
@@ -283,6 +308,13 @@ class CluedoSolver {
           clue.responderIndex! < numPlayers) {
         final respOwner = playerOwnerIndex(clue.responderIndex!);
         if (clue.shownCardId != null) {
+          if (clue.shownCardId != clue.suspectId &&
+              clue.shownCardId != clue.weaponId &&
+              clue.shownCardId != clue.roomId) {
+            initError ??=
+                'Conflict: shown card is not part of the suggested cards.';
+            continue;
+          }
           final shownIdx = cardIndexById[clue.shownCardId!];
           if (shownIdx != null) {
             lockCard(shownIdx, respOwner, isDirect: true);
@@ -332,6 +364,7 @@ class CluedoSolver {
               _Clause(
                 owner: event.ownerIndex,
                 cardIndices: List<int>.from(categoryIndices[cat]!),
+                isClueCard: true,
               ),
             );
           }
@@ -348,6 +381,17 @@ class CluedoSolver {
       );
     }
 
+    final failedTripleKeys = <String>{};
+    final failedTripleIndices = <List<int>>[];
+    for (final acc in state.failedAccusations) {
+      final sIdx = cardIndexById[acc.suspectId];
+      final wIdx = cardIndexById[acc.weaponId];
+      final rIdx = cardIndexById[acc.roomId];
+      if (sIdx == null || wIdx == null || rIdx == null) continue;
+      failedTripleKeys.add(acc.tripleKey);
+      failedTripleIndices.add([sIdx, wIdx, rIdx]);
+    }
+
     // Stage 2: Fixed-point constraint propagation.
     final propError = _propagateConstraints(
       state: state,
@@ -356,6 +400,7 @@ class CluedoSolver {
       possibleOwners: possibleOwners,
       handSizes: handSizes,
       clauses: clauses,
+      failedTripleIndices: failedTripleIndices,
       maxOwner: maxOwner,
     );
     if (propError != null) {
@@ -367,10 +412,6 @@ class CluedoSolver {
         directNotKeys,
       );
     }
-
-    final failedTripleKeys = {
-      for (final acc in state.failedAccusations) acc.tripleKey,
-    };
 
     // Check if there is an exact symmetric closed-form solution when there
     // are no unsatisfied clauses, no failed accusations, and all remaining
@@ -430,6 +471,7 @@ class CluedoSolver {
     required List<int> possibleOwners,
     required List<int> handSizes,
     required List<_Clause> clauses,
+    required List<List<int>> failedTripleIndices,
     required int maxOwner,
   }) {
     final numCards = cards.length;
@@ -481,6 +523,28 @@ class CluedoSolver {
         }
       }
 
+      // 2b. Failed accusation unit propagation.
+      for (final triple in failedTripleIndices) {
+        int lockedInEnv = 0;
+        int unlockedCard = -1;
+        for (final c in triple) {
+          if (possibleOwners[c] == 1) {
+            lockedInEnv++;
+          } else {
+            unlockedCard = c;
+          }
+        }
+        if (lockedInEnv == 3) {
+          return 'Conflict: all 3 cards of a failed accusation are locked to the Case File.';
+        }
+        if (lockedInEnv == 2 &&
+            unlockedCard != -1 &&
+            (possibleOwners[unlockedCard] & 1) != 0) {
+          possibleOwners[unlockedCard] &= ~1;
+          changed = true;
+        }
+      }
+
       // 3. Player (and public) hand capacity.
       for (int o = 1; o <= maxOwner; o++) {
         final bit = 1 << o;
@@ -515,6 +579,7 @@ class CluedoSolver {
       }
 
       // 4. Disjunctive clause reduction.
+      bool lockedInRule4 = false;
       for (int i = clauses.length - 1; i >= 0; i--) {
         final clause = clauses[i];
         final bit = 1 << clause.owner;
@@ -537,8 +602,11 @@ class CluedoSolver {
           continue;
         }
         if (filtered.isEmpty) {
-          return 'Conflict for ${state.ownerName(clause.owner)}: '
-              'cannot hold any card from a clue they disproved.';
+          return clause.isClueCard
+              ? 'Conflict for ${state.ownerName(clause.owner)}: '
+                    'cannot hold any card matching a Clue Card reveal.'
+              : 'Conflict for ${state.ownerName(clause.owner)}: '
+                    'cannot hold any card from a clue they disproved.';
         }
         if (filtered.length != clause.cardIndices.length) {
           clause.cardIndices
@@ -551,12 +619,18 @@ class CluedoSolver {
           if (possibleOwners[onlyCard] != bit) {
             possibleOwners[onlyCard] = bit;
             changed = true;
+            lockedInRule4 = true;
           }
           clauses.removeAt(i);
         }
       }
+      if (lockedInRule4) {
+        // Re-run reduction so newly locked cards satisfy remaining clauses
+        // before Rule 5 checks remaining hand slots.
+        continue;
+      }
 
-      // 5. Disjoint-clause capacity saturation per player.
+      // 5. Clause capacity & intersection saturation per player.
       for (int o = 1; o <= state.players.length; o++) {
         final bit = 1 << o;
         final playerClauses = clauses
@@ -570,30 +644,108 @@ class CluedoSolver {
         }
         final remSlots = handSizes[o] - certain;
         if (remSlots <= 0) {
-          return 'Conflict for ${state.ownerName(o)}: hand is full but a clue remains unsatisfied.';
+          final allClueCards = playerClauses.every((cl) => cl.isClueCard);
+          return allClueCards
+              ? 'Conflict for ${state.ownerName(o)}: hand is full but a Clue Card reveal remains unsatisfied.'
+              : 'Conflict for ${state.ownerName(o)}: hand is full but a clue remains unsatisfied.';
         }
 
-        // Greedy selection preferring shorter clauses to maximize disjoint count.
-        final sorted = List<_Clause>.from(
-          playerClauses,
-        )..sort((a, b) => a.cardIndices.length.compareTo(b.cardIndices.length));
-        final chosenUnion = <int>{};
-        int disjointCount = 0;
-        for (final cl in sorted) {
-          final overlaps = cl.cardIndices.any(chosenUnion.contains);
-          if (!overlaps) {
-            disjointCount++;
-            chosenUnion.addAll(cl.cardIndices);
+        if (remSlots == 1) {
+          // Exact intersection deduction when only 1 unknown card slot remains.
+          int intersectionMask = playerClauses.first.cardIndices.fold<int>(
+            0,
+            (mask, c) => mask | (1 << c),
+          );
+          for (int i = 1; i < playerClauses.length; i++) {
+            final clMask = playerClauses[i].cardIndices.fold<int>(
+              0,
+              (mask, c) => mask | (1 << c),
+            );
+            intersectionMask &= clMask;
           }
-        }
-        if (disjointCount > remSlots) {
-          return 'Conflict for ${state.ownerName(o)}: too many separate clues for $remSlots remaining cards.';
-        }
-        if (disjointCount == remSlots) {
+          if (intersectionMask == 0) {
+            return 'Conflict for ${state.ownerName(o)}: remaining clues share no card for the last slot.';
+          }
+          if ((intersectionMask & (intersectionMask - 1)) == 0) {
+            final onlyCard = _singleBitIndex(intersectionMask);
+            if (possibleOwners[onlyCard] != bit) {
+              possibleOwners[onlyCard] = bit;
+              changed = true;
+            }
+          }
           for (int c = 0; c < numCards; c++) {
             if (possibleOwners[c] != bit &&
                 (possibleOwners[c] & bit) != 0 &&
-                !chosenUnion.contains(c)) {
+                (intersectionMask & (1 << c)) == 0) {
+              possibleOwners[c] &= ~bit;
+              changed = true;
+            }
+          }
+          continue;
+        }
+
+        // Exact maximum-disjoint-subset search (bounded) for remSlots >= 2.
+        final rawMasks = <int>{};
+        for (final cl in playerClauses) {
+          int mask = 0;
+          for (final c in cl.cardIndices) {
+            mask |= 1 << c;
+          }
+          if (mask != 0) rawMasks.add(mask);
+        }
+        final sortedMasks = rawMasks.toList()
+          ..sort((a, b) => _bitCount(a).compareTo(_bitCount(b)));
+        // Drop strict supersets (subsumed clauses).
+        final minimalMasks = <int>[];
+        for (final m in sortedMasks) {
+          if (minimalMasks.any((kept) => (kept & m) == kept)) continue;
+          minimalMasks.add(m);
+        }
+
+        int bestCount = 0;
+        int allowedMask =
+            -1; // Bitwise AND of unions of all remSlots-sized disjoint sets.
+        int nodes = 0;
+        bool aborted = false;
+
+        void searchDisjoint(int startIdx, int count, int usedMask) {
+          if (aborted || bestCount > remSlots) return;
+          nodes++;
+          if (nodes > _disjointNodeBudget) {
+            aborted = true;
+            return;
+          }
+          if (count > bestCount) {
+            bestCount = count;
+          }
+          if (count > remSlots) return;
+          if (count == remSlots) {
+            allowedMask = allowedMask == -1
+                ? usedMask
+                : (allowedMask & usedMask);
+          }
+          if (count + (minimalMasks.length - startIdx) < bestCount &&
+              bestCount >= remSlots) {
+            return;
+          }
+          for (int i = startIdx; i < minimalMasks.length; i++) {
+            final m = minimalMasks[i];
+            if ((usedMask & m) != 0) continue;
+            searchDisjoint(i + 1, count + 1, usedMask | m);
+            if (aborted || bestCount > remSlots) return;
+          }
+        }
+
+        searchDisjoint(0, 0, 0);
+
+        if (bestCount > remSlots) {
+          return 'Conflict for ${state.ownerName(o)}: too many separate clues for $remSlots remaining cards.';
+        }
+        if (!aborted && bestCount == remSlots && allowedMask != -1) {
+          for (int c = 0; c < numCards; c++) {
+            if (possibleOwners[c] != bit &&
+                (possibleOwners[c] & bit) != 0 &&
+                (allowedMask & (1 << c)) == 0) {
               possibleOwners[c] &= ~bit;
               changed = true;
             }
@@ -675,6 +827,7 @@ class CluedoSolver {
         state: state,
         cards: cards,
         categoryIndices: categoryIndices,
+        possibleOwners: possibleOwners,
         maxOwner: maxOwner,
         envProbs: envProbs,
         ownerProbs: ownerProbs,
@@ -784,6 +937,7 @@ class CluedoSolver {
       state: state,
       cards: cards,
       categoryIndices: categoryIndices,
+      possibleOwners: possibleOwners,
       maxOwner: maxOwner,
       envProbs: envProbs,
       ownerProbs: ownerProbs,
@@ -1003,6 +1157,7 @@ class CluedoSolver {
       state: state,
       cards: cards,
       categoryIndices: categoryIndices,
+      possibleOwners: possibleOwners,
       maxOwner: maxOwner,
       envProbs: envProbs,
       ownerProbs: ownerProbs,
@@ -1082,6 +1237,8 @@ class CluedoSolver {
     final assigned = List<int>.filled(numCards, -1);
     final remCap = List<int>.filled(maxOwner + 1, 0);
     final eligibleOwners = <int>[];
+    final eligiblePerPlayer = List<int>.filled(numPlayers + 1, 0);
+    final lastEligibleCardForPlayer = List<int>.filled(numPlayers + 1, -1);
 
     final logEnvTripleCount = math.log(validEnvTriples.length);
 
@@ -1143,9 +1300,13 @@ class CluedoSolver {
           continue;
         }
 
-        // MRV card selection.
+        // MRV card selection + capacity feasibility & forced player slots.
         int bestCard = -1;
         int bestCount = 999;
+        for (int o = 1; o <= numPlayers; o++) {
+          eligiblePerPlayer[o] = 0;
+          lastEligibleCardForPlayer[o] = -1;
+        }
         for (final c in baseUndecided) {
           if (assigned[c] != -1) continue;
           final mask = possibleOwners[c];
@@ -1153,6 +1314,8 @@ class CluedoSolver {
           for (int o = 1; o <= numPlayers; o++) {
             if (remCap[o] > 0 && (mask & (1 << o)) != 0) {
               count++;
+              eligiblePerPlayer[o]++;
+              lastEligibleCardForPlayer[o] = c;
             }
           }
           if (count == 0) {
@@ -1165,6 +1328,26 @@ class CluedoSolver {
           }
         }
         if (failed || bestCard == -1) break;
+
+        int forcedCapOwner = -1;
+        for (int o = 1; o <= numPlayers; o++) {
+          if (remCap[o] > eligiblePerPlayer[o]) {
+            failed = true;
+            break;
+          }
+          if (remCap[o] > 0 &&
+              remCap[o] == eligiblePerPlayer[o] &&
+              forcedCapOwner == -1) {
+            forcedCapOwner = o;
+          }
+        }
+        if (failed) break;
+        if (forcedCapOwner != -1) {
+          final forcedC = lastEligibleCardForPlayer[forcedCapOwner];
+          assigned[forcedC] = forcedCapOwner;
+          remCap[forcedCapOwner]--;
+          continue;
+        }
 
         // Weighted sampling proportional to remaining hand capacity.
         eligibleOwners.clear();
@@ -1227,12 +1410,35 @@ class CluedoSolver {
     }
 
     if (samples.isEmpty) {
-      return _contradictionResult(
-        state,
-        maxOwner,
-        'Could not find any consistent card distribution across clues and hand sizes.',
-        directHasKeys,
-        directNotKeys,
+      final satStatus = _findAnyValidWorld(
+        cards: cards,
+        categoryIndices: categoryIndices,
+        possibleOwners: possibleOwners,
+        handSizes: handSizes,
+        clauses: clauses,
+        failedTripleKeys: failedTripleKeys,
+        numPlayers: numPlayers,
+      );
+      if (satStatus == _SatStatus.unsatisfiable) {
+        return _contradictionResult(
+          state,
+          maxOwner,
+          'No consistent card distribution satisfies all clues, hand sizes, and failed accusations.',
+          directHasKeys,
+          directNotKeys,
+        );
+      }
+      return _inconclusiveResult(
+        state: state,
+        cards: cards,
+        categoryIndices: categoryIndices,
+        possibleOwners: possibleOwners,
+        handSizes: handSizes,
+        maxOwner: maxOwner,
+        directHasKeys: directHasKeys,
+        directNotKeys: directNotKeys,
+        reason:
+            'Too tightly constrained for quick probability estimation; proven deductions are still shown.',
       );
     }
 
@@ -1291,6 +1497,7 @@ class CluedoSolver {
       state: state,
       cards: cards,
       categoryIndices: categoryIndices,
+      possibleOwners: possibleOwners,
       maxOwner: maxOwner,
       envProbs: envProbs,
       ownerProbs: ownerProbs,
@@ -1302,10 +1509,178 @@ class CluedoSolver {
     );
   }
 
+  _SatStatus _findAnyValidWorld({
+    required List<CluedoCard> cards,
+    required Map<CardCategory, List<int>> categoryIndices,
+    required List<int> possibleOwners,
+    required List<int> handSizes,
+    required List<_Clause> clauses,
+    required Set<String> failedTripleKeys,
+    required int numPlayers,
+  }) {
+    final numCards = cards.length;
+    final assigned = List<int>.filled(numCards, -1);
+    final remCap = List<int>.from(handSizes);
+    remCap[kEnvelopeOwnerIndex] = 0;
+
+    final baseUndecided = <int>[];
+    for (int c = 0; c < numCards; c++) {
+      final mask = possibleOwners[c];
+      if ((mask & (mask - 1)) == 0) {
+        final o = _singleBitIndex(mask);
+        assigned[c] = o;
+        if (o > 0) remCap[o]--;
+      } else {
+        baseUndecided.add(c);
+      }
+    }
+
+    final sCands = categoryIndices[CardCategory.suspect]!
+        .where((c) => (possibleOwners[c] & 1) != 0)
+        .toList(growable: false);
+    final wCands = categoryIndices[CardCategory.weapon]!
+        .where((c) => (possibleOwners[c] & 1) != 0)
+        .toList(growable: false);
+    final rCands = categoryIndices[CardCategory.room]!
+        .where((c) => (possibleOwners[c] & 1) != 0)
+        .toList(growable: false);
+
+    int nodes = 0;
+    bool found = false;
+    bool budgetExceeded = false;
+
+    void dfs() {
+      if (found || budgetExceeded) return;
+      nodes++;
+      if (nodes > _satNodeBudget) {
+        budgetExceeded = true;
+        return;
+      }
+
+      int forcedCard = -1;
+      int forcedOwner = -1;
+      for (final cl in clauses) {
+        final owner = cl.owner;
+        final bit = 1 << owner;
+        bool satisfied = false;
+        int eligibleCount = 0;
+        int lastEligible = -1;
+        for (final c in cl.cardIndices) {
+          if (assigned[c] == owner) {
+            satisfied = true;
+            break;
+          }
+          if (assigned[c] == -1 && (possibleOwners[c] & bit) != 0) {
+            eligibleCount++;
+            lastEligible = c;
+          }
+        }
+        if (satisfied) continue;
+        if (eligibleCount == 0 || remCap[owner] <= 0) return;
+        if (eligibleCount == 1 && forcedCard == -1) {
+          forcedCard = lastEligible;
+          forcedOwner = owner;
+        }
+      }
+
+      if (forcedCard != -1) {
+        assigned[forcedCard] = forcedOwner;
+        remCap[forcedOwner]--;
+        dfs();
+        remCap[forcedOwner]++;
+        assigned[forcedCard] = -1;
+        return;
+      }
+
+      int bestCard = -1;
+      int bestCount = 999;
+      final eligiblePerPlayer = List<int>.filled(numPlayers + 1, 0);
+      final lastForPlayer = List<int>.filled(numPlayers + 1, -1);
+
+      for (final c in baseUndecided) {
+        if (assigned[c] != -1) continue;
+        final mask = possibleOwners[c];
+        int count = 0;
+        for (int o = 1; o <= numPlayers; o++) {
+          if (remCap[o] > 0 && (mask & (1 << o)) != 0) {
+            count++;
+            eligiblePerPlayer[o]++;
+            lastForPlayer[o] = c;
+          }
+        }
+        if (count == 0) return;
+        if (count < bestCount) {
+          bestCount = count;
+          bestCard = c;
+        }
+      }
+
+      if (bestCard == -1) {
+        found = true;
+        return;
+      }
+
+      for (int o = 1; o <= numPlayers; o++) {
+        if (remCap[o] > eligiblePerPlayer[o]) return;
+      }
+      for (int o = 1; o <= numPlayers; o++) {
+        if (remCap[o] > 0 && remCap[o] == eligiblePerPlayer[o]) {
+          final forcedC = lastForPlayer[o];
+          assigned[forcedC] = o;
+          remCap[o]--;
+          dfs();
+          remCap[o]++;
+          assigned[forcedC] = -1;
+          return;
+        }
+      }
+
+      final mask = possibleOwners[bestCard];
+      for (int o = 1; o <= numPlayers; o++) {
+        if (remCap[o] > 0 && (mask & (1 << o)) != 0) {
+          assigned[bestCard] = o;
+          remCap[o]--;
+          dfs();
+          remCap[o]++;
+          assigned[bestCard] = -1;
+          if (found || budgetExceeded) return;
+        }
+      }
+    }
+
+    for (final s in sCands) {
+      for (final w in wCands) {
+        for (final r in rCands) {
+          final key = '${cards[s].id}|${cards[w].id}|${cards[r].id}';
+          if (failedTripleKeys.contains(key)) continue;
+
+          final prevS = assigned[s];
+          final prevW = assigned[w];
+          final prevR = assigned[r];
+          assigned[s] = kEnvelopeOwnerIndex;
+          assigned[w] = kEnvelopeOwnerIndex;
+          assigned[r] = kEnvelopeOwnerIndex;
+
+          dfs();
+
+          assigned[s] = prevS;
+          assigned[w] = prevW;
+          assigned[r] = prevR;
+
+          if (found) return _SatStatus.satisfiable;
+          if (budgetExceeded) return _SatStatus.unknown;
+        }
+      }
+    }
+
+    return _SatStatus.unsatisfiable;
+  }
+
   SolverResult _buildResult({
     required GameState state,
     required List<CluedoCard> cards,
     required Map<CardCategory, List<int>> categoryIndices,
+    required List<int> possibleOwners,
     required int maxOwner,
     required Map<String, double> envProbs,
     required Map<int, Map<String, double>> ownerProbs,
@@ -1314,17 +1689,33 @@ class CluedoSolver {
     required Set<String> directNotKeys,
     required bool isExact,
     required int samplesEvaluated,
+    bool isInconclusive = false,
+    String? inconclusiveReason,
   }) {
     final deducedHasKeys = <String>{};
     final deducedNotKeys = <String>{};
 
-    for (final card in cards) {
+    bool isProvenHas(int owner, int cardIdx) {
+      if (isExact) {
+        return (ownerProbs[owner]?[cards[cardIdx].id] ?? 0.0) >= _probOneTol;
+      }
+      return possibleOwners[cardIdx] == (1 << owner);
+    }
+
+    bool isProvenNot(int owner, int cardIdx) {
+      if (isExact) {
+        return (ownerProbs[owner]?[cards[cardIdx].id] ?? 0.0) <= _probZeroTol;
+      }
+      return (possibleOwners[cardIdx] & (1 << owner)) == 0;
+    }
+
+    for (int cIdx = 0; cIdx < cards.length; cIdx++) {
+      final cid = cards[cIdx].id;
       for (int o = 0; o <= maxOwner; o++) {
-        final key = markKey(o, card.id);
-        final p = ownerProbs[o]?[card.id] ?? 0.0;
-        if (p >= _probOneTol && !directHasKeys.contains(key)) {
+        final key = markKey(o, cid);
+        if (isProvenHas(o, cIdx) && !directHasKeys.contains(key)) {
           deducedHasKeys.add(key);
-        } else if (p <= _probZeroTol && !directNotKeys.contains(key)) {
+        } else if (isProvenNot(o, cIdx) && !directNotKeys.contains(key)) {
           deducedNotKeys.add(key);
         }
       }
@@ -1337,7 +1728,7 @@ class CluedoSolver {
             final card = cards[cIdx];
             int? lockedOwner;
             for (int o = 0; o <= maxOwner; o++) {
-              if ((ownerProbs[o]?[card.id] ?? 0.0) >= _probOneTol) {
+              if (isProvenHas(o, cIdx)) {
                 lockedOwner = o;
                 break;
               }
@@ -1346,6 +1737,7 @@ class CluedoSolver {
               card: card,
               probability: envProbs[card.id] ?? 0.0,
               lockedOwnerIndex: lockedOwner,
+              isProvenNotInEnvelope: isProvenNot(kEnvelopeOwnerIndex, cIdx),
             );
           }).toList()..sort((a, b) {
             final cmp = b.probability.compareTo(a.probability);
@@ -1370,6 +1762,8 @@ class CluedoSolver {
       isExact: isExact,
       samplesEvaluated: samplesEvaluated,
       hasContradiction: false,
+      isInconclusive: isInconclusive,
+      inconclusiveReason: inconclusiveReason,
     );
   }
 
@@ -1378,33 +1772,53 @@ class CluedoSolver {
     Map<CardCategory, List<CardProbability>> rankedByCategory,
   ) {
     final allSolved = CardCategory.values.every(
-      (cat) => (rankedByCategory[cat]?.first.probability ?? 0.0) >= 0.99999,
+      (cat) => rankedByCategory[cat]?.first.isSolvedInEnvelope ?? false,
     );
     if (allSolved) return null;
 
+    final myOwner = state.myOwnerIndex;
+    final hasPublic = state.publicCardIds.isNotEmpty;
+    final publicOwner = state.publicOwnerIndex;
+
     CategorySuggestion pick(CardCategory cat) {
       final list = rankedByCategory[cat]!;
-      final isCatSolved = list.first.probability >= 0.99999;
+      final isCatSolved = list.first.isSolvedInEnvelope;
       if (isCatSolved) {
-        final myCard = list.firstWhere(
-          (cp) => state.myCardIds.contains(cp.card.id),
-          orElse: () => list.firstWhere(
-            (cp) => cp.probability <= 0.00001,
-            orElse: () => list.first,
-          ),
-        );
-        final isMine = state.myCardIds.contains(myCard.card.id);
+        // 1. Prefer a card held by "Me" (known via setup, clues, or deduction).
+        for (final cp in list) {
+          if ((myOwner != null && cp.lockedOwnerIndex == myOwner) ||
+              state.myCardIds.contains(cp.card.id)) {
+            return CategorySuggestion(
+              cardId: cp.card.id,
+              reason: 'Solved — bluff with your card',
+            );
+          }
+        }
+        // 2. Otherwise prefer a face-up public card (no opponent can show it).
+        if (hasPublic) {
+          for (final cp in list) {
+            if (cp.lockedOwnerIndex == publicOwner ||
+                state.publicCardIds.contains(cp.card.id)) {
+              return CategorySuggestion(
+                cardId: cp.card.id,
+                reason: 'Solved — use public card',
+              );
+            }
+          }
+        }
+        // 3. Otherwise suggest the solved Case File card itself.
         return CategorySuggestion(
-          cardId: myCard.card.id,
-          reason: isMine ? 'Solved — bluff with your card' : 'Category solved',
+          cardId: list.first.card.id,
+          reason: 'Solved — use Case File card',
         );
       }
 
       CardProbability? best;
       double bestEntropy = -1.0;
       for (final cp in list) {
+        if (cp.isEliminated || cp.isSolvedInEnvelope) continue;
         final p = cp.probability;
-        if (p <= 0.00001 || p >= 0.99999) continue;
+        if (p <= _probZeroTol || p >= _probOneTol) continue;
         final entropy = -(p * math.log(p) + (1.0 - p) * math.log(1.0 - p));
         if (entropy > bestEntropy) {
           bestEntropy = entropy;
@@ -1422,6 +1836,72 @@ class CluedoSolver {
       suspect: pick(CardCategory.suspect),
       weapon: pick(CardCategory.weapon),
       room: pick(CardCategory.room),
+    );
+  }
+
+  SolverResult _inconclusiveResult({
+    required GameState state,
+    required List<CluedoCard> cards,
+    required Map<CardCategory, List<int>> categoryIndices,
+    required List<int> possibleOwners,
+    required List<int> handSizes,
+    required int maxOwner,
+    required Set<String> directHasKeys,
+    required Set<String> directNotKeys,
+    required String reason,
+  }) {
+    final envProbs = <String, double>{};
+    final ownerProbs = <int, Map<String, double>>{
+      for (int o = 0; o <= maxOwner; o++) o: <String, double>{},
+    };
+    final envCandidates = <CardCategory, int>{};
+    for (final cat in CardCategory.values) {
+      envCandidates[cat] = categoryIndices[cat]!
+          .where((c) => (possibleOwners[c] & 1) != 0)
+          .length;
+    }
+
+    for (int c = 0; c < cards.length; c++) {
+      final cid = cards[c].id;
+      final mask = possibleOwners[c];
+      if ((mask & (mask - 1)) == 0) {
+        final owner = _singleBitIndex(mask);
+        envProbs[cid] = owner == kEnvelopeOwnerIndex ? 1.0 : 0.0;
+        for (int o = 0; o <= maxOwner; o++) {
+          ownerProbs[o]![cid] = owner == o ? 1.0 : 0.0;
+        }
+      } else {
+        final catCount = envCandidates[cards[c].category]!;
+        final pEnv = ((mask & 1) != 0 && catCount > 0) ? 1.0 / catCount : 0.0;
+        envProbs[cid] = pEnv;
+        ownerProbs[kEnvelopeOwnerIndex]![cid] = pEnv;
+        int ownerCount = 0;
+        for (int o = 1; o <= maxOwner; o++) {
+          if ((mask & (1 << o)) != 0) ownerCount++;
+        }
+        for (int o = 1; o <= maxOwner; o++) {
+          ownerProbs[o]![cid] = (mask & (1 << o)) != 0 && ownerCount > 0
+              ? (1.0 - pEnv) / ownerCount
+              : 0.0;
+        }
+      }
+    }
+
+    return _buildResult(
+      state: state,
+      cards: cards,
+      categoryIndices: categoryIndices,
+      possibleOwners: possibleOwners,
+      maxOwner: maxOwner,
+      envProbs: envProbs,
+      ownerProbs: ownerProbs,
+      topTriples: const [],
+      directHasKeys: directHasKeys,
+      directNotKeys: directNotKeys,
+      isExact: false,
+      samplesEvaluated: 0,
+      isInconclusive: true,
+      inconclusiveReason: reason,
     );
   }
 
@@ -1446,6 +1926,7 @@ class CluedoSolver {
                 card: c,
                 probability: 0.0,
                 lockedOwnerIndex: null,
+                isProvenNotInEnvelope: false,
               ),
             )
             .toList(growable: false),
@@ -1475,5 +1956,15 @@ class CluedoSolver {
       idx++;
     }
     return idx;
+  }
+
+  int _bitCount(int mask) {
+    int count = 0;
+    int m = mask;
+    while (m != 0) {
+      m &= m - 1;
+      count++;
+    }
+    return count;
   }
 }
